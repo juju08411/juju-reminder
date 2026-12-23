@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -66,6 +66,17 @@
         <p id="capAi" class="cap ai"></p>
       </div>
       <button id="openManual" class="link-btn">或用打字新增</button>
+    </section>
+
+    <section id="cardPanel" class="card-panel" hidden>
+      <img id="cardImg" alt="卡片預覽">
+      <div id="cardActions" class="card-actions">
+        <button id="cardNext" class="btn ghost">換一款</button>
+        <button id="cardColor" class="btn ghost">換顏色</button>
+        <button id="cardOk" class="btn primary">就用這張</button>
+      </div>
+      <p id="cardDone" class="card-done" hidden></p>
+      <button id="cardClose" class="link-btn">關閉卡片</button>
     </section>
 
     <section class="lists">

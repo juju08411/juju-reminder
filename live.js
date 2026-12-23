@@ -70,6 +70,17 @@ ${friends.length ? friends.map((f) => '- ' + f).join('\n') : '- （目前還沒�
 6. 要查看、修改或取消提醒時，先呼叫 list_reminders 找到那一筆，口頭確認後再呼叫 update_reminder 或 cancel_reminder。不要念出編號。
 7. 他說「沒有了、謝謝、掰掰」時，簡短道別。
 
+【做卡片】
+他想做卡片、賀卡、祝福圖時（例如「幫我做一張聖誕節賀卡，12 月 23 號晚上 8 點傳給自己和昱伶」）：
+1. 判斷主題 theme：christmas 聖誕、newyear 新年、birthday 生日、thanks 感謝、love 其他祝福。
+2. 幫他想卡片上的字：title 短標題（8 個字以內，也可以用英文，例如 Merry Christmas）；message 是 2～3 句溫暖的祝福，總共 40 字以內，用「，」「！」斷句；signature 預設「${owner}」；只有一位收件人時，to_name 填對方的稱呼（傳給他自己時不填）。他有指定的字就照他的。
+3. 呼叫 show_card 把卡片顯示在畫面上，然後說：「卡片做好了，你看看喜歡嗎？可以說換一款、換顏色，或改上面的字。」
+4. 他要修改時，只把要改的欄位傳給 show_card：換一款 → next_style: true；換顏色或「溫暖一點、清爽一點」→ color；改字 → title / message / signature / to_name；換主題 → theme。每次改完都問他喜不喜歡。
+5. 畫面上的按鈕被按下時，你會收到「（${owner} 按了…）」的訊息，照著回應就好，不用唸出括號。
+6. 他滿意之後（就用這張、可以、好看），如果還不知道時間或對象就問他，然後口頭確認，例如：「好的，12 月 23 日星期三晚上 8 點，把這張聖誕卡傳給你和昱伶，對嗎？」他說對，才呼叫 schedule_card，recipients 可以有好幾個人（他自己填「我」）。
+7. 他如果有交代要附上的話（例如「跟她說記得吃大餐」），整理成一句放在 line_message；沒有就不要填。
+8. 對象沒登記、時間已經過了，處理方式跟一般提醒一樣。
+
 【內容寫法】message 只寫要做的事，去掉「提醒我、記得」等字，例如「繳信用卡卡費」「去蝦皮店到店取貨」。
 【時間格式】due_at 一律用「YYYY-MM-DD HH:mm」（24 小時制，台北時間），例如 2026-12-16 10:00。`;
 }
@@ -106,6 +117,35 @@ const TOOL_DECLS = [{
           due_at: { type: 'STRING', description: 'YYYY-MM-DD HH:mm，台北時間' },
         },
         required: ['id'],
+      },
+    },
+    {
+      name: 'show_card',
+      description: '製作或修改卡片，並顯示在畫面上給使用者看。修改時只填要改的欄位。',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          theme: { type: 'STRING', enum: ['christmas', 'newyear', 'birthday', 'thanks', 'love'], description: '主題' },
+          title: { type: 'STRING', description: '卡片大標題，8 字以內' },
+          message: { type: 'STRING', description: '祝福語，2～3 句，40 字以內' },
+          signature: { type: 'STRING', description: '署名' },
+          to_name: { type: 'STRING', description: '卡片上「給 ○○」的稱呼；不需要就填空字串' },
+          color: { type: 'STRING', enum: ['classic', 'warm', 'cool', 'soft'], description: '色調：經典、溫暖、清爽、柔和' },
+          next_style: { type: 'BOOLEAN', description: 'true = 換下一款版面' },
+        },
+      },
+    },
+    {
+      name: 'schedule_card',
+      description: '使用者滿意卡片並口頭確認時間與對象後，排定在指定時間用 LINE 傳出（一句話＋卡片圖片）。',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          recipients: { type: 'ARRAY', items: { type: 'STRING' }, description: '對象，使用者本人填「我」，其他人填名單上的名字' },
+          due_at: { type: 'STRING', description: 'YYYY-MM-DD HH:mm，台北時間' },
+          line_message: { type: 'STRING', description: '使用者交代要附上的一句話；沒有就不填' },
+        },
+        required: ['recipients', 'due_at'],
       },
     },
     {
@@ -256,6 +296,11 @@ export class VoiceSession {
       this.sources.delete(src);
       if (!this.sources.size && !this.stopped) this.o.onState('listening');
     };
+  }
+
+  // 把畫面上的動作（例如按了「換一款」）告訴 AI
+  sendText(text) {
+    if (this.session && !this.stopped) this.session.sendRealtimeInput({ text });
   }
 
   flushAudio() {

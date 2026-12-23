@@ -1,5 +1,6 @@
 // juju 提醒小幫手 — 畫面與資料
 import { VoiceSession } from './live.js';
+import { THEMES, COLORS, COLOR_NAMES, defaultCard, mergeCard, renderCard, toJpegBase64 } from './card.js';
 
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.API_URL;               // 還沒接上雲端時，用「示範模式」在本機試用畫面
@@ -14,6 +15,7 @@ const store = {
 let token = store.get('juju_token');
 let state = { reminders: [], contacts: [], ownerBound: false, bindCode: '' };
 let voice = null;
+let card = null;            // 正在設計中的卡片
 
 /* ================= 與雲端溝通 ================= */
 const ERR = {
@@ -30,6 +32,8 @@ const ERR = {
   GEMINI_TOKEN_FAILED: '向 Google 拿通行證失敗',
   NOT_SETUP: '雲端還沒執行 setup',
   NETWORK: '連不上雲端，請檢查網路',
+  EMPTY_IMAGE: '卡片圖片是空的',
+  IMAGE_TOO_BIG: '卡片圖片太大',
 };
 export const errText = (code) => ERR[code] || code || '發生錯誤';
 
@@ -128,9 +132,9 @@ function render() {
 
   $('pendingList').innerHTML = pending.map((r) => `
     <li class="item ${r.status === '失敗' ? 'failed' : ''}" data-id="${esc(r.id)}">
-      <span class="dot"></span>
+      ${r.imageUrl ? `<img class="thumb" src="${esc(r.imageUrl + '=w200')}" alt="卡片" loading="lazy">` : '<span class="dot"></span>'}
       <div class="main">
-        <div class="text">${esc(r.text)}</div>
+        <div class="text">${r.imageUrl ? '🖼️ ' : ''}${esc(r.text)}</div>
         <div class="meta">
           <span>${fmtTime(r.dueAt)}</span>
           <span class="who">${r.isOwner ? '給我自己' : '給 ' + esc(r.to)}</span>
@@ -148,9 +152,9 @@ function render() {
 
   $('sentList').innerHTML = sent.map((r) => `
     <li class="item" data-id="${esc(r.id)}">
-      <span class="dot"></span>
+      ${r.imageUrl ? `<img class="thumb" src="${esc(r.imageUrl + '=w200')}" alt="卡片" loading="lazy">` : '<span class="dot"></span>'}
       <div class="main">
-        <div class="text">${esc(r.text)}</div>
+        <div class="text">${r.imageUrl ? '🖼️ ' : ''}${esc(r.text)}</div>
         <div class="meta">
           <span>✅ 已送出 ${r.sentAt ? fmtTime(r.sentAt) : ''}</span>
           <span class="who">${r.isOwner ? '給我自己' : '給 ' + esc(r.to)}</span>
@@ -308,12 +312,19 @@ $('micBtn').addEventListener('click', async () => {
         if (res.ok) refresh();
         return res.ok ? { result: '已取消' } : { error: errText(res.error) };
       },
+      show_card: async (a) => {
+        card = mergeCard(card || defaultCard(a.theme || 'love'), a);
+        await showCard();
+        return { result: '卡片已顯示在畫面上', card: describeCard(card) };
+      },
+      schedule_card: async (a) => scheduleCard(a),
     },
     onState: (s) => setVoiceState(s),
     onUserText: (t) => { $('capUser').textContent = t; },
     onAiText: (t) => { $('capAi').textContent = t; },
     onError: (msg) => { toast(msg); },
     onEnd: () => { voice = null; setVoiceState('idle'); },
+    hasCard: () => (card ? describeCard(card) : null),
   });
   voice.start();
 });
@@ -328,6 +339,89 @@ export function localStr(ms) {
   const d = new Date(ms + 8 * 3600e3);
   return d.toISOString().slice(0, 16).replace('T', ' ');
 }
+
+/* ================= 卡片 ================= */
+const cardCanvas = document.createElement('canvas');
+
+function describeCard(c) {
+  return {
+    theme: THEMES[c.theme].name, style_no: `第 ${c.style + 1} 款（共 ${THEMES[c.theme].styles} 款）`, color: COLOR_NAMES[c.color],
+    title: c.title, message: c.message, signature: c.signature, to_name: c.toName,
+  };
+}
+
+async function showCard() {
+  await renderCard(cardCanvas, card);
+  $('cardImg').src = cardCanvas.toDataURL('image/jpeg', 0.85);
+  $('cardPanel').hidden = false;
+  $('cardDone').hidden = true;
+  $('cardActions').hidden = false;
+  $('cardPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+const SELF = ['我', '我自己', '自己', '本人', (CFG.OWNER || 'juju').toLowerCase()];
+const norm = (s) => String(s || '').replace(/\s/g, '').toLowerCase();
+function resolveRecipient(name) {
+  const n = norm(name);
+  if (!n || SELF.includes(n)) return { to: '我', isOwner: true, label: '你自己' };
+  const c = state.contacts.find((x) => !x.isOwner && (norm(x.name) === n || x.aliases.map(norm).includes(n)));
+  return c ? { to: c.name, isOwner: false, label: c.name } : null;
+}
+
+async function scheduleCard(a) {
+  if (!card) return { error: '還沒有卡片，請先做一張' };
+  const dueAt = parseLocal(a.due_at);
+  if (isNaN(dueAt)) return { error: errText('BAD_TIME') };
+  if (dueAt < Date.now() - 60000) return { error: errText('PAST_TIME') };
+  const names = Array.isArray(a.recipients) ? a.recipients : String(a.recipients || '').split(/[、,，和跟及\s]+/);
+  const list = names.filter(Boolean).map((n) => ({ name: n, r: resolveRecipient(n) }));
+  const unknown = list.filter((x) => !x.r).map((x) => x.name);
+  if (unknown.length) return { error: `${unknown.join('、')} 還沒登記，請對方加「juju 提醒小幫手」好友並傳「我是（名字）」` };
+  if (!list.length) return { error: '沒有指定要傳給誰' };
+
+  await renderCard(cardCanvas, card);
+  const up = await api('uploadCard', { data: toJpegBase64(cardCanvas, 0.9) });
+  if (!up.ok) return { error: '卡片上傳失敗：' + errText(up.error) };
+
+  const emoji = THEMES[card.theme].emoji;
+  const done = [];
+  for (const { r } of list) {
+    const text = (a.line_message || '').trim() || (r.isOwner ? `juju，這是你排定的卡片 ${emoji}` : `juju 傳給你一張卡片 ${emoji}`);
+    const res = await api('create', { to: r.to, text, dueAt, image: up.fileId });
+    if (!res.ok) return { error: `${r.label}：${errText(res.error)}`, already_scheduled: done };
+    done.push(r.label);
+  }
+  refresh();
+  $('cardActions').hidden = true;
+  $('cardDone').hidden = false;
+  $('cardDone').textContent = `✅ 已排程：${fmtTime(dueAt)} 傳給 ${done.join('、')}`;
+  return { result: '已排程', recipients: done, due_at: a.due_at };
+}
+
+function tellAi(text) { if (voice) voice.sendText(text); }
+
+$('cardNext').addEventListener('click', async () => {
+  if (!card) return;
+  card = mergeCard(card, { next_style: true });
+  await showCard();
+  tellAi(`（juju 按了「換一款」，現在是${describeCard(card).style_no}）`);
+});
+$('cardColor').addEventListener('click', async () => {
+  if (!card) return;
+  card = mergeCard(card, { color: COLORS[(COLORS.indexOf(card.color) + 1) % COLORS.length] });
+  await showCard();
+  tellAi(`（juju 按了「換顏色」，現在是${COLOR_NAMES[card.color]}色調）`);
+});
+$('cardOk').addEventListener('click', () => {
+  if (!card) return;
+  if (voice) tellAi('（juju 按了「就用這張」）');
+  else toast('請按麥克風，告訴我要什麼時候傳給誰');
+});
+$('cardClose').addEventListener('click', () => {
+  card = null;
+  $('cardPanel').hidden = true;
+  tellAi('（juju 把卡片關掉了，不做了）');
+});
 
 /* ================= 小工具 ================= */
 let toastTimer;
@@ -388,3 +482,4 @@ function demoApi(action, d) {
 /* ================= 開始 ================= */
 if (token) showApp(); else $('login').hidden = false;
 if (DEMO) $('password').placeholder = '示範模式密碼：demo';
+if (CFG.PREVIEW) document.querySelectorAll('.brand span, .login h1').forEach((el) => el.insertAdjacentHTML('beforeend', ' <em class="badge">預覽版</em>'));
