@@ -52,7 +52,7 @@ const PALETTES = {
 // 每一款的版面：文字放在哪個高度（裝飾在上方的款式，文字就往下放）
 const LAYOUTS = {
   christmas: [{ title: 0.24, msg: 0.35 }, { title: 0.46, msg: 0.57 }, { title: 0.40, msg: 0.70 }],
-  newyear:   [{ title: 0.40, msg: 0.52 }, { title: 0.47, msg: 0.58 }, { title: 0.34, msg: 0.46 }],
+  newyear:   [{ title: 0.50, msg: 0.61 }, { title: 0.47, msg: 0.58 }, { title: 0.34, msg: 0.46 }],
   birthday:  [{ title: 0.30, msg: 0.42 }, { title: 0.36, msg: 0.48 }, { title: 0.40, msg: 0.52 }],
   thanks:    [{ title: 0.38, msg: 0.50 }, { title: 0.40, msg: 0.52 }, { title: 0.36, msg: 0.48 }],
   love:      [{ title: 0.40, msg: 0.52 }, { title: 0.36, msg: 0.48 }, { title: 0.42, msg: 0.54 }],

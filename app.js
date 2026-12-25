@@ -218,6 +218,12 @@ $('editForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const dueAt = new Date($('editWhen').value).getTime();
   const data = { to: $('editTo').value, text: $('editText').value.trim(), dueAt };
+  if (!editing && /卡/.test(data.text)) {
+    if (isNaN(dueAt) || dueAt < Date.now() - 60000) { $('editError').textContent = errText('PAST_TIME'); return; }
+    $('editDialog').close();
+    await startTypedCard(data);
+    return;
+  }
   const res = editing ? await api('update', { id: editing.id, ...data }) : await api('create', data);
   if (!res.ok) { $('editError').textContent = errText(res.error); return; }
   $('editDialog').close();
@@ -360,7 +366,7 @@ $('micBtn').addEventListener('click', async () => {
     onEnd: () => { voice = null; setVoiceState('idle'); },
     hasCard: () => (card ? describeCard(card) : null),
   });
-  dbg('▶️ 開始對話（卡片版 ' + 'v6' + '）');
+  dbg('▶️ 開始對話（卡片版 ' + 'v7' + '）');
   voice.start();
 });
 
@@ -447,13 +453,81 @@ $('cardColor').addEventListener('click', async () => {
   await showCard();
   tellAi(`（juju 按了「換顏色」，現在是${COLOR_NAMES[card.color]}色調）`);
 });
-$('cardOk').addEventListener('click', () => {
+$('cardOk').addEventListener('click', async () => {
   if (!card) return;
-  if (voice) tellAi('（juju 按了「就用這張」）');
-  else toast('請按麥克風，告訴我要什麼時候傳給誰');
+  if (voice) { tellAi('（juju 按了「就用這張」）'); return; }
+  if (!typedPlan) { toast('請按麥克風，告訴我要什麼時候傳給誰'); return; }
+  const btn = $('cardOk');
+  btn.disabled = true; btn.textContent = '排程中…';
+  const r = await scheduleCard({ ...typedPlan, line_message: card.lineMessage || '' });
+  btn.disabled = false; btn.textContent = '就用這張';
+  if (r.error) { toast(r.error); return; }
+  typedPlan = null;
+  toast('卡片已排程 ✅');
+});
+
+/* ---------- 打字做卡片 ---------- */
+let typedPlan = null;   // { recipients, due_at }
+const GREETINGS = {
+  christmas: ['願你的冬天有暖暖的燈光，和吃不完的甜點。聖誕快樂！', '祝你聖誕快樂，新的一年平安喜樂！', '把滿滿的祝福裝進襪子裡，送給最棒的你！'],
+  newyear: ['新的一年，願你健康平安、萬事如意！', '祝你新年快樂，心想事成、好運連連！', '願新的一年，每天都有值得微笑的事。'],
+  birthday: ['生日快樂！願你每天都被溫柔對待。', '祝你生日快樂，新的一歲順順利利、開開心心！', '又長大一歲啦！願所有願望都實現。'],
+  thanks: ['謝謝你一直以來的照顧，真的很感謝！', '有你真好，謝謝你！', '謝謝你的幫忙，心裡滿滿的感激。'],
+  love: ['想把滿滿的祝福送給你，願你天天開心！', '願你被世界溫柔以待，平安喜樂。', '一點小心意，祝你一切順心！'],
+};
+function guessTheme(text) {
+  if (/聖誕|耶誕|christmas/i.test(text)) return 'christmas';
+  if (/新年|新春|過年|春節|元旦|跨年/.test(text)) return 'newyear';
+  if (/生日|生快|壽/.test(text)) return 'birthday';
+  if (/謝|感恩|感激/.test(text)) return 'thanks';
+  return 'love';
+}
+async function startTypedCard({ to, text, dueAt }) {
+  // 對象：表單選的那位，加上內容裡提到的人（例如「給自己和昱伶」）
+  // 內容裡有提到朋友 → 以內容為準；沒提到 → 用表單選的人
+  const mentioned = state.contacts.filter((c) => !c.isOwner && [c.name, ...c.aliases].some((n) => n && text.includes(n))).map((c) => c.name);
+  const names = new Set(mentioned.length ? mentioned : [to]);
+  if (mentioned.length && to !== '我') names.add(to);
+  if (/自己|給我|傳我|我和|和我|跟我/.test(text)) names.add('我');
+  const recipients = [...names];
+  const theme = guessTheme(text);
+  const year = (text.match(/20\d\d/) || [])[0];
+  const friends = recipients.filter((n) => n !== '我');
+  card = mergeCard(defaultCard(theme), {
+    message: GREETINGS[theme][Math.floor(Math.random() * 3)],
+    to_name: friends.length === 1 && recipients.length === 1 ? friends[0] : '',
+    title: theme === 'newyear' && year ? `${year} 新年快樂` : undefined,
+  });
+  typedPlan = { recipients, due_at: localStr(dueAt) };
+  await showCard();
+  const who = recipients.map((n) => (n === '我' ? '你自己' : n)).join('、');
+  $('cardDone').hidden = false;
+  $('cardDone').textContent = `預定 ${fmtTime(dueAt)} 傳給 ${who}。可以換款、換顏色或改文字，滿意就按「就用這張」。`;
+}
+
+/* ---------- 改文字 ---------- */
+$('cardText').addEventListener('click', () => {
+  if (!card) return;
+  $('ctTo').value = card.toName || '';
+  $('ctTitle').value = card.title || '';
+  $('ctMsg').value = card.message || '';
+  $('ctSign').value = card.signature || '';
+  $('ctLine').value = card.lineMessage || '';
+  $('cardTextDialog').showModal();
+});
+$('cardTextForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  card = mergeCard(card, { to_name: $('ctTo').value, title: $('ctTitle').value, message: $('ctMsg').value, signature: $('ctSign').value });
+  card.lineMessage = $('ctLine').value.trim();
+  $('cardTextDialog').close();
+  const note = $('cardDone').textContent;
+  await showCard();
+  if (typedPlan) { $('cardDone').hidden = false; $('cardDone').textContent = note; }
+  tellAi(`（juju 自己改了卡片上的字：${JSON.stringify(describeCard(card))}）`);
 });
 $('cardClose').addEventListener('click', () => {
   card = null;
+  typedPlan = null;
   $('cardPanel').hidden = true;
   tellAi('（juju 把卡片關掉了，不做了）');
 });
@@ -517,4 +591,4 @@ function demoApi(action, d) {
 /* ================= 開始 ================= */
 if (token) showApp(); else $('login').hidden = false;
 if (DEMO) $('password').placeholder = '示範模式密碼：demo';
-if (CFG.PREVIEW) document.querySelectorAll('.brand span, .login h1').forEach((el) => el.insertAdjacentHTML('beforeend', ' <em class="badge">預覽版 v6</em>'));
+if (CFG.PREVIEW) document.querySelectorAll('.brand span, .login h1').forEach((el) => el.insertAdjacentHTML('beforeend', ' <em class="badge">預覽版 v7</em>'));

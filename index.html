@@ -73,6 +73,7 @@
       <div id="cardActions" class="card-actions">
         <button id="cardNext" class="btn ghost">換一款</button>
         <button id="cardColor" class="btn ghost">換顏色</button>
+        <button id="cardText" class="btn ghost">改文字</button>
         <button id="cardOk" class="btn primary">就用這張</button>
       </div>
       <p id="cardDone" class="card-done" hidden></p>
@@ -99,12 +100,28 @@
     <form id="editForm" method="dialog">
       <h3 id="editTitle">新增提醒</h3>
       <label class="field"><span>傳給誰</span><select id="editTo"></select></label>
-      <label class="field"><span>提醒內容</span><input id="editText" type="text" required maxlength="200" placeholder="例如：繳信用卡卡費"></label>
+      <label class="field"><span>提醒內容</span><input id="editText" type="text" required maxlength="200" placeholder="例如：繳信用卡費；或「聖誕卡片給昱伶」"></label>
+      <p class="muted small">內容有「卡片」兩個字，就會幫你做一張卡片。</p>
       <label class="field"><span>時間</span><input id="editWhen" type="datetime-local" required></label>
       <p id="editError" class="error" role="alert"></p>
       <div class="row">
         <button type="button" class="btn ghost" data-close>取消</button>
         <button type="submit" class="btn primary">儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="cardTextDialog" class="sheet">
+    <form id="cardTextForm" method="dialog">
+      <h3>改卡片上的字</h3>
+      <label class="field"><span>給誰（不需要就空白）</span><input id="ctTo" type="text" maxlength="12"></label>
+      <label class="field"><span>大標題</span><input id="ctTitle" type="text" maxlength="16" required></label>
+      <label class="field"><span>祝福語</span><textarea id="ctMsg" rows="3" maxlength="60"></textarea></label>
+      <label class="field"><span>署名</span><input id="ctSign" type="text" maxlength="12"></label>
+      <label class="field"><span>LINE 上先傳的一句話（空白就用預設）</span><input id="ctLine" type="text" maxlength="60"></label>
+      <div class="row">
+        <button type="button" class="btn ghost" data-close>取消</button>
+        <button type="submit" class="btn primary">套用</button>
       </div>
     </form>
   </dialog>
