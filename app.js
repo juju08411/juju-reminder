@@ -1,5 +1,6 @@
 // juju 提醒小幫手 — 畫面與資料
 import { VoiceSession } from './live.js';
+import { THEMES, COLORS, COLOR_NAMES, defaultCard, mergeCard, renderCard, toJpegBase64 } from './card.js';
 
 const CFG = window.APP_CONFIG || {};
 const DEMO = !CFG.API_URL;               // 還沒接上雲端時，用「示範模式」在本機試用畫面
@@ -14,6 +15,7 @@ const store = {
 let token = store.get('juju_token');
 let state = { reminders: [], contacts: [], ownerBound: false, bindCode: '' };
 let voice = null;
+let card = null;            // 正在設計中的卡片
 
 /* ================= 與雲端溝通 ================= */
 const ERR = {
@@ -30,6 +32,8 @@ const ERR = {
   GEMINI_TOKEN_FAILED: '向 Google 拿通行證失敗',
   NOT_SETUP: '雲端還沒執行 setup',
   NETWORK: '連不上雲端，請檢查網路',
+  EMPTY_IMAGE: '卡片圖片是空的',
+  IMAGE_TOO_BIG: '卡片圖片太大',
 };
 export const errText = (code) => ERR[code] || code || '發生錯誤';
 
@@ -128,9 +132,9 @@ function render() {
 
   $('pendingList').innerHTML = pending.map((r) => `
     <li class="item ${r.status === '失敗' ? 'failed' : ''}" data-id="${esc(r.id)}">
-      <span class="dot"></span>
+      ${r.imageUrl ? `<img class="thumb" src="${esc(r.imageUrl + '=w200')}" alt="卡片" loading="lazy">` : '<span class="dot"></span>'}
       <div class="main">
-        <div class="text">${esc(r.text)}</div>
+        <div class="text">${r.imageUrl ? '🖼️ ' : ''}${esc(r.text)}</div>
         <div class="meta">
           <span>${fmtTime(r.dueAt)}</span>
           <span class="who">${r.isOwner ? '給我自己' : '給 ' + esc(r.to)}</span>
@@ -148,9 +152,9 @@ function render() {
 
   $('sentList').innerHTML = sent.map((r) => `
     <li class="item" data-id="${esc(r.id)}">
-      <span class="dot"></span>
+      ${r.imageUrl ? `<img class="thumb" src="${esc(r.imageUrl + '=w200')}" alt="卡片" loading="lazy">` : '<span class="dot"></span>'}
       <div class="main">
-        <div class="text">${esc(r.text)}</div>
+        <div class="text">${r.imageUrl ? '🖼️ ' : ''}${esc(r.text)}</div>
         <div class="meta">
           <span>✅ 已送出 ${r.sentAt ? fmtTime(r.sentAt) : ''}</span>
           <span class="who">${r.isOwner ? '給我自己' : '給 ' + esc(r.to)}</span>
@@ -214,6 +218,12 @@ $('editForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const dueAt = new Date($('editWhen').value).getTime();
   const data = { to: $('editTo').value, text: $('editText').value.trim(), dueAt };
+  if (!editing && /卡/.test(data.text)) {
+    if (isNaN(dueAt) || dueAt < Date.now() - 60000) { $('editError').textContent = errText('PAST_TIME'); return; }
+    $('editDialog').close();
+    await startTypedCard(data);
+    return;
+  }
   const res = editing ? await api('update', { id: editing.id, ...data }) : await api('create', data);
   if (!res.ok) { $('editError').textContent = errText(res.error); return; }
   $('editDialog').close();
@@ -274,6 +284,39 @@ function setVoiceState(s, msg) {
   $('micBtn').setAttribute('aria-label', s === 'idle' ? '開始跟 AI 對話' : '結束對話');
 }
 
+/* ---------- 預覽版除錯紀錄（寫到試算表「紀錄」分頁） ---------- */
+const logBuf = [];
+let logTimer = null;
+function dbg(msg) {
+  console.info('[juju]', msg);
+  if (!CFG.PREVIEW || DEMO) return;
+  logBuf.push({ t: Date.now(), msg: String(msg) });
+  clearTimeout(logTimer);
+  logTimer = setTimeout(() => { const entries = logBuf.splice(0); api('log', { entries }).catch(() => {}); }, 1500);
+}
+const settle = (fn, ms = 1800) => { let t; return (v) => { clearTimeout(t); t = setTimeout(() => fn(v), ms); }; };
+const logUser = settle((t) => dbg('🗣 你：' + t));
+const logAi = settle((t) => dbg('🤖 AI：' + t));
+function wrapTools(tools) {
+  const out = {};
+  for (const [name, fn] of Object.entries(tools)) {
+    out[name] = async (a) => {
+      dbg(`🔧 呼叫 ${name} ${JSON.stringify(a)}`);
+      try {
+        const r = await fn(a);
+        dbg(`↩️ ${name} 結果 ${JSON.stringify(r).slice(0, 400)}`);
+        return r;
+      } catch (e) {
+        dbg(`❌ ${name} 出錯 ${e && e.stack ? e.stack : e}`);
+        throw e;
+      }
+    };
+  }
+  return out;
+}
+window.addEventListener('error', (e) => dbg('❌ 網頁錯誤 ' + e.message));
+window.addEventListener('unhandledrejection', (e) => dbg('❌ 網頁錯誤 ' + (e.reason && e.reason.message || e.reason)));
+
 $('micBtn').addEventListener('click', async () => {
   if (voice) { voice.stop(); return; }
   $('capUser').textContent = '';
@@ -288,8 +331,9 @@ $('micBtn').addEventListener('click', async () => {
       return res.token;
     },
     getContext: async () => { await refresh(); return state; },
-    tools: {
+    tools: wrapTools({
       create_reminder: async (a) => {
+        if (/卡|祝福圖/.test(a.message || '')) return { error: '這是卡片，不能用 create_reminder。請改用 show_card 先做卡片給他看，他滿意後再用 schedule_card 排程。' };
         const res = await api('create', { to: a.recipient, text: a.message, dueAt: parseLocal(a.due_at) });
         if (res.ok) refresh();
         return res.ok ? { result: '已建立', reminder: { ...res.reminder, dueAt: a.due_at } } : { error: errText(res.error) };
@@ -308,13 +352,21 @@ $('micBtn').addEventListener('click', async () => {
         if (res.ok) refresh();
         return res.ok ? { result: '已取消' } : { error: errText(res.error) };
       },
-    },
+      show_card: async (a) => {
+        card = mergeCard(card || defaultCard(a.theme || 'love'), a);
+        await showCard();
+        return { result: '卡片已顯示在畫面上', card: describeCard(card) };
+      },
+      schedule_card: async (a) => scheduleCard(a),
+    }),
     onState: (s) => setVoiceState(s),
-    onUserText: (t) => { $('capUser').textContent = t; },
-    onAiText: (t) => { $('capAi').textContent = t; },
-    onError: (msg) => { toast(msg); },
+    onUserText: (t) => { $('capUser').textContent = t; logUser(t); },
+    onAiText: (t) => { $('capAi').textContent = t; logAi(t); },
+    onError: (msg) => { toast(msg); dbg('❌ 語音錯誤 ' + msg); },
     onEnd: () => { voice = null; setVoiceState('idle'); },
+    hasCard: () => (card ? describeCard(card) : null),
   });
+  dbg('▶️ 開始對話（卡片版 ' + 'v7' + '）');
   voice.start();
 });
 
@@ -328,6 +380,157 @@ export function localStr(ms) {
   const d = new Date(ms + 8 * 3600e3);
   return d.toISOString().slice(0, 16).replace('T', ' ');
 }
+
+/* ================= 卡片 ================= */
+const cardCanvas = document.createElement('canvas');
+
+function describeCard(c) {
+  return {
+    theme: THEMES[c.theme].name, style_no: `第 ${c.style + 1} 款（共 ${THEMES[c.theme].styles} 款）`, color: COLOR_NAMES[c.color],
+    title: c.title, message: c.message, signature: c.signature, to_name: c.toName,
+  };
+}
+
+async function showCard() {
+  await renderCard(cardCanvas, card);
+  $('cardImg').src = cardCanvas.toDataURL('image/jpeg', 0.85);
+  $('cardPanel').hidden = false;
+  $('cardDone').hidden = true;
+  $('cardActions').hidden = false;
+  $('cardPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+const SELF = ['我', '我自己', '自己', '本人', (CFG.OWNER || 'juju').toLowerCase()];
+const norm = (s) => String(s || '').replace(/\s/g, '').toLowerCase();
+function resolveRecipient(name) {
+  const n = norm(name);
+  if (!n || SELF.includes(n)) return { to: '我', isOwner: true, label: '你自己' };
+  const c = state.contacts.find((x) => !x.isOwner && (norm(x.name) === n || x.aliases.map(norm).includes(n)));
+  return c ? { to: c.name, isOwner: false, label: c.name } : null;
+}
+
+async function scheduleCard(a) {
+  if (!card) return { error: '還沒有卡片，請先做一張' };
+  const dueAt = parseLocal(a.due_at);
+  if (isNaN(dueAt)) return { error: errText('BAD_TIME') };
+  if (dueAt < Date.now() - 60000) return { error: errText('PAST_TIME') };
+  const names = Array.isArray(a.recipients) ? a.recipients : String(a.recipients || '').split(/[、,，和跟及\s]+/);
+  const list = names.filter(Boolean).map((n) => ({ name: n, r: resolveRecipient(n) }));
+  const unknown = list.filter((x) => !x.r).map((x) => x.name);
+  if (unknown.length) return { error: `${unknown.join('、')} 還沒登記，請對方加「juju 提醒小幫手」好友並傳「我是（名字）」` };
+  if (!list.length) return { error: '沒有指定要傳給誰' };
+
+  await renderCard(cardCanvas, card);
+  const up = await api('uploadCard', { data: toJpegBase64(cardCanvas, 0.9) });
+  if (!up.ok) return { error: '卡片上傳失敗：' + errText(up.error) };
+
+  const emoji = THEMES[card.theme].emoji;
+  const done = [];
+  for (const { r } of list) {
+    const text = (a.line_message || '').trim() || (r.isOwner ? `juju，這是你排定的卡片 ${emoji}` : `juju 傳給你一張卡片 ${emoji}`);
+    const res = await api('create', { to: r.to, text, dueAt, image: up.fileId });
+    if (!res.ok) return { error: `${r.label}：${errText(res.error)}`, already_scheduled: done };
+    done.push(r.label);
+  }
+  refresh();
+  $('cardActions').hidden = true;
+  $('cardDone').hidden = false;
+  $('cardDone').textContent = `✅ 已排程：${fmtTime(dueAt)} 傳給 ${done.join('、')}`;
+  return { result: '已排程', recipients: done, due_at: a.due_at };
+}
+
+function tellAi(text) { if (voice) voice.sendText(text); }
+
+$('cardNext').addEventListener('click', async () => {
+  if (!card) return;
+  card = mergeCard(card, { next_style: true });
+  await showCard();
+  tellAi(`（juju 按了「換一款」，現在是${describeCard(card).style_no}）`);
+});
+$('cardColor').addEventListener('click', async () => {
+  if (!card) return;
+  card = mergeCard(card, { color: COLORS[(COLORS.indexOf(card.color) + 1) % COLORS.length] });
+  await showCard();
+  tellAi(`（juju 按了「換顏色」，現在是${COLOR_NAMES[card.color]}色調）`);
+});
+$('cardOk').addEventListener('click', async () => {
+  if (!card) return;
+  if (voice) { tellAi('（juju 按了「就用這張」）'); return; }
+  if (!typedPlan) { toast('請按麥克風，告訴我要什麼時候傳給誰'); return; }
+  const btn = $('cardOk');
+  btn.disabled = true; btn.textContent = '排程中…';
+  const r = await scheduleCard({ ...typedPlan, line_message: card.lineMessage || '' });
+  btn.disabled = false; btn.textContent = '就用這張';
+  if (r.error) { toast(r.error); return; }
+  typedPlan = null;
+  toast('卡片已排程 ✅');
+});
+
+/* ---------- 打字做卡片 ---------- */
+let typedPlan = null;   // { recipients, due_at }
+const GREETINGS = {
+  christmas: ['願你的冬天有暖暖的燈光，和吃不完的甜點。聖誕快樂！', '祝你聖誕快樂，新的一年平安喜樂！', '把滿滿的祝福裝進襪子裡，送給最棒的你！'],
+  newyear: ['新的一年，願你健康平安、萬事如意！', '祝你新年快樂，心想事成、好運連連！', '願新的一年，每天都有值得微笑的事。'],
+  birthday: ['生日快樂！願你每天都被溫柔對待。', '祝你生日快樂，新的一歲順順利利、開開心心！', '又長大一歲啦！願所有願望都實現。'],
+  thanks: ['謝謝你一直以來的照顧，真的很感謝！', '有你真好，謝謝你！', '謝謝你的幫忙，心裡滿滿的感激。'],
+  love: ['想把滿滿的祝福送給你，願你天天開心！', '願你被世界溫柔以待，平安喜樂。', '一點小心意，祝你一切順心！'],
+};
+function guessTheme(text) {
+  if (/聖誕|耶誕|christmas/i.test(text)) return 'christmas';
+  if (/新年|新春|過年|春節|元旦|跨年/.test(text)) return 'newyear';
+  if (/生日|生快|壽/.test(text)) return 'birthday';
+  if (/謝|感恩|感激/.test(text)) return 'thanks';
+  return 'love';
+}
+async function startTypedCard({ to, text, dueAt }) {
+  // 對象：表單選的那位，加上內容裡提到的人（例如「給自己和昱伶」）
+  // 內容裡有提到朋友 → 以內容為準；沒提到 → 用表單選的人
+  const mentioned = state.contacts.filter((c) => !c.isOwner && [c.name, ...c.aliases].some((n) => n && text.includes(n))).map((c) => c.name);
+  const names = new Set(mentioned.length ? mentioned : [to]);
+  if (mentioned.length && to !== '我') names.add(to);
+  if (/自己|給我|傳我|我和|和我|跟我/.test(text)) names.add('我');
+  const recipients = [...names];
+  const theme = guessTheme(text);
+  const year = (text.match(/20\d\d/) || [])[0];
+  const friends = recipients.filter((n) => n !== '我');
+  card = mergeCard(defaultCard(theme), {
+    message: GREETINGS[theme][Math.floor(Math.random() * 3)],
+    to_name: friends.length === 1 && recipients.length === 1 ? friends[0] : '',
+    title: theme === 'newyear' && year ? `${year} 新年快樂` : undefined,
+  });
+  typedPlan = { recipients, due_at: localStr(dueAt) };
+  await showCard();
+  const who = recipients.map((n) => (n === '我' ? '你自己' : n)).join('、');
+  $('cardDone').hidden = false;
+  $('cardDone').textContent = `預定 ${fmtTime(dueAt)} 傳給 ${who}。可以換款、換顏色或改文字，滿意就按「就用這張」。`;
+}
+
+/* ---------- 改文字 ---------- */
+$('cardText').addEventListener('click', () => {
+  if (!card) return;
+  $('ctTo').value = card.toName || '';
+  $('ctTitle').value = card.title || '';
+  $('ctMsg').value = card.message || '';
+  $('ctSign').value = card.signature || '';
+  $('ctLine').value = card.lineMessage || '';
+  $('cardTextDialog').showModal();
+});
+$('cardTextForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  card = mergeCard(card, { to_name: $('ctTo').value, title: $('ctTitle').value, message: $('ctMsg').value, signature: $('ctSign').value });
+  card.lineMessage = $('ctLine').value.trim();
+  $('cardTextDialog').close();
+  const note = $('cardDone').textContent;
+  await showCard();
+  if (typedPlan) { $('cardDone').hidden = false; $('cardDone').textContent = note; }
+  tellAi(`（juju 自己改了卡片上的字：${JSON.stringify(describeCard(card))}）`);
+});
+$('cardClose').addEventListener('click', () => {
+  card = null;
+  typedPlan = null;
+  $('cardPanel').hidden = true;
+  tellAi('（juju 把卡片關掉了，不做了）');
+});
 
 /* ================= 小工具 ================= */
 let toastTimer;
@@ -388,3 +591,4 @@ function demoApi(action, d) {
 /* ================= 開始 ================= */
 if (token) showApp(); else $('login').hidden = false;
 if (DEMO) $('password').placeholder = '示範模式密碼：demo';
+if (CFG.PREVIEW) document.querySelectorAll('.brand span, .login h1').forEach((el) => el.insertAdjacentHTML('beforeend', ' <em class="badge">預覽版 v7</em>'));
