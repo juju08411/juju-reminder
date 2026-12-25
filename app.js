@@ -278,6 +278,39 @@ function setVoiceState(s, msg) {
   $('micBtn').setAttribute('aria-label', s === 'idle' ? '開始跟 AI 對話' : '結束對話');
 }
 
+/* ---------- 預覽版除錯紀錄（寫到試算表「紀錄」分頁） ---------- */
+const logBuf = [];
+let logTimer = null;
+function dbg(msg) {
+  console.info('[juju]', msg);
+  if (!CFG.PREVIEW || DEMO) return;
+  logBuf.push({ t: Date.now(), msg: String(msg) });
+  clearTimeout(logTimer);
+  logTimer = setTimeout(() => { const entries = logBuf.splice(0); api('log', { entries }).catch(() => {}); }, 1500);
+}
+const settle = (fn, ms = 1800) => { let t; return (v) => { clearTimeout(t); t = setTimeout(() => fn(v), ms); }; };
+const logUser = settle((t) => dbg('🗣 你：' + t));
+const logAi = settle((t) => dbg('🤖 AI：' + t));
+function wrapTools(tools) {
+  const out = {};
+  for (const [name, fn] of Object.entries(tools)) {
+    out[name] = async (a) => {
+      dbg(`🔧 呼叫 ${name} ${JSON.stringify(a)}`);
+      try {
+        const r = await fn(a);
+        dbg(`↩️ ${name} 結果 ${JSON.stringify(r).slice(0, 400)}`);
+        return r;
+      } catch (e) {
+        dbg(`❌ ${name} 出錯 ${e && e.stack ? e.stack : e}`);
+        throw e;
+      }
+    };
+  }
+  return out;
+}
+window.addEventListener('error', (e) => dbg('❌ 網頁錯誤 ' + e.message));
+window.addEventListener('unhandledrejection', (e) => dbg('❌ 網頁錯誤 ' + (e.reason && e.reason.message || e.reason)));
+
 $('micBtn').addEventListener('click', async () => {
   if (voice) { voice.stop(); return; }
   $('capUser').textContent = '';
@@ -292,7 +325,7 @@ $('micBtn').addEventListener('click', async () => {
       return res.token;
     },
     getContext: async () => { await refresh(); return state; },
-    tools: {
+    tools: wrapTools({
       create_reminder: async (a) => {
         if (/卡|祝福圖/.test(a.message || '')) return { error: '這是卡片，不能用 create_reminder。請改用 show_card 先做卡片給他看，他滿意後再用 schedule_card 排程。' };
         const res = await api('create', { to: a.recipient, text: a.message, dueAt: parseLocal(a.due_at) });
@@ -319,14 +352,15 @@ $('micBtn').addEventListener('click', async () => {
         return { result: '卡片已顯示在畫面上', card: describeCard(card) };
       },
       schedule_card: async (a) => scheduleCard(a),
-    },
+    }),
     onState: (s) => setVoiceState(s),
-    onUserText: (t) => { $('capUser').textContent = t; },
-    onAiText: (t) => { $('capAi').textContent = t; },
-    onError: (msg) => { toast(msg); },
+    onUserText: (t) => { $('capUser').textContent = t; logUser(t); },
+    onAiText: (t) => { $('capAi').textContent = t; logAi(t); },
+    onError: (msg) => { toast(msg); dbg('❌ 語音錯誤 ' + msg); },
     onEnd: () => { voice = null; setVoiceState('idle'); },
     hasCard: () => (card ? describeCard(card) : null),
   });
+  dbg('▶️ 開始對話（卡片版 ' + (window.__CARD_BUILD || '') + '）');
   voice.start();
 });
 
