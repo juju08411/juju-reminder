@@ -294,7 +294,7 @@ $('micBtn').addEventListener('click', async () => {
     getContext: async () => { await refresh(); return state; },
     tools: {
       create_reminder: async (a) => {
-        if (/卡片|賀卡|做.{0,4}卡|祝福圖/.test(a.message || '')) return { error: '這是卡片，不能用 create_reminder。請改用 show_card 先做卡片給他看，他滿意後再用 schedule_card 排程。' };
+        if (/卡|祝福圖/.test(a.message || '')) return { error: '這是卡片，不能用 create_reminder。請改用 show_card 先做卡片給他看，他滿意後再用 schedule_card 排程。' };
         const res = await api('create', { to: a.recipient, text: a.message, dueAt: parseLocal(a.due_at) });
         if (res.ok) refresh();
         return res.ok ? { result: '已建立', reminder: { ...res.reminder, dueAt: a.due_at } } : { error: errText(res.error) };
