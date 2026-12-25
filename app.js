@@ -360,7 +360,7 @@ $('micBtn').addEventListener('click', async () => {
     onEnd: () => { voice = null; setVoiceState('idle'); },
     hasCard: () => (card ? describeCard(card) : null),
   });
-  dbg('▶️ 開始對話（卡片版 ' + (window.__CARD_BUILD || '') + '）');
+  dbg('▶️ 開始對話（卡片版 ' + 'v6' + '）');
   voice.start();
 });
 
@@ -517,4 +517,4 @@ function demoApi(action, d) {
 /* ================= 開始 ================= */
 if (token) showApp(); else $('login').hidden = false;
 if (DEMO) $('password').placeholder = '示範模式密碼：demo';
-if (CFG.PREVIEW) document.querySelectorAll('.brand span, .login h1').forEach((el) => el.insertAdjacentHTML('beforeend', ' <em class="badge">預覽版</em>'));
+if (CFG.PREVIEW) document.querySelectorAll('.brand span, .login h1').forEach((el) => el.insertAdjacentHTML('beforeend', ' <em class="badge">預覽版 v6</em>'));
