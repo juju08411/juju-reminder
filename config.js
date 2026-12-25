@@ -2,5 +2,5 @@
 window.APP_CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbxlZgG1SFDuJL5yLNCPxoTkgvKanvwgVBrICDf0pBinUv93uG6mLf5vX6qjjRiw4buCUQ/exec',
   MODEL: 'gemini-4-live',
-  OWNER: 'juju', PREVIEW: true
+  OWNER: 'juju'
 };
